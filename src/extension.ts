@@ -1,0 +1,368 @@
+import {
+  initialize,
+  MidiTrack,
+  Track,
+  type ActivationContext,
+  type ContextMenuScope,
+  type ExtensionContext,
+  type Handle,
+} from "@ableton-extensions/sdk";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+// esbuild inlines this HTML file as a string for production builds.
+import bundledInterface from "../ui/interface.html";
+
+const API_VERSION = "1.0.0" as const;
+
+/** A persisted reference to a track. Matched primarily by index, falling
+ * back to name if the track list has been reordered since the group was
+ * saved (e.g. tracks inserted/removed elsewhere in the set). When multiple
+ * tracks share a name, the one whose current index is closest to the
+ * originally-saved index is preferred, to reduce ambiguity. */
+interface TrackRef {
+  index: number;
+  name: string;
+}
+
+interface TrackGroup {
+  id: string;
+  name: string;
+  tracks: TrackRef[];
+}
+
+/** The three toggleable track properties a group can drive. */
+type GroupAction = "arm" | "solo" | "mute";
+
+const GROUP_ACTIONS: GroupAction[] = ["arm", "solo", "mute"];
+
+const ACTION_LABELS: Record<GroupAction, { on: string; off: string }> = {
+  arm: { on: "Arm Group", off: "Disarm Group" },
+  solo: { on: "Solo Group", off: "Unsolo Group" },
+  mute: { on: "Mute Group", off: "Unmute Group" },
+};
+
+/**
+ * Labels for the native-Group-Track actions (see registerNativeGroupActions).
+ * Deliberately worded differently from ACTION_LABELS above so the two
+ * mechanisms — Grouper's own saved groups vs. Ableton's built-in Group
+ * Tracks — don't look identical in a crowded right-click menu.
+ */
+const NATIVE_ACTION_LABELS: Record<GroupAction, { on: string; off: string }> = {
+  arm: { on: "Arm Group Track", off: "Disarm Group Track" },
+  solo: { on: "Solo Group Track", off: "Unsolo Group Track" },
+  mute: { on: "Mute Group Track", off: "Unmute Group Track" },
+};
+
+const STORAGE_FILE_NAME = "track-groups.json";
+const TRACK_SCOPES: ContextMenuScope<typeof API_VERSION>[] = [
+  "AudioTrack",
+  "MidiTrack",
+];
+
+/**
+ * Deterministic FNV-1a hash, used only to turn a track-name list into a
+ * short, stable folder name — not a security-sensitive hash.
+ */
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+export function activate(activation: ActivationContext) {
+  const context = initialize(activation, API_VERSION);
+  const { application, commands, environment, ui } = context;
+
+  let groupMenuUnregisterFns: Array<() => Promise<void>> = [];
+  const registeredCommandIds = new Set<string>();
+
+  /**
+   * The SDK exposes no project/file identity at all (no name, no path, on
+   * Song/Application/Environment) — so "current project" is approximated by
+   * hashing the current, sorted track-name list. This is imperfect (two
+   * projects with identical track names collide; renaming every track
+   * changes the key), but it's the only signal available, and it keeps
+   * groups from one Live Set silently applying to tracks in a completely
+   * different one. Computed fresh on every call, never cached, since the
+   * user can switch Live Sets without this extension process restarting.
+   */
+  function currentProjectKey(): string {
+    const names = application.song.tracks.map((t) => t.name).sort().join(" ");
+    return fnv1aHex(names);
+  }
+
+  function groupsStoragePath(): string | undefined {
+    if (!environment.storageDirectory) return undefined;
+    return path.join(
+      environment.storageDirectory,
+      "projects",
+      currentProjectKey(),
+      STORAGE_FILE_NAME,
+    );
+  }
+
+  /** Always reads from disk — never trust a cached copy across a potential project switch. */
+  function currentGroups(): TrackGroup[] {
+    return loadGroups(groupsStoragePath());
+  }
+
+  /**
+   * Resolves a saved track reference to a live Track. Prefers an exact
+   * index+name match; otherwise falls back to name, disambiguating between
+   * multiple same-named tracks by picking whichever is closest to the
+   * originally-saved index.
+   */
+  function findTrack(ref: TrackRef): Track<typeof API_VERSION> | null {
+    const tracks = application.song.tracks;
+    const byIndex = tracks[ref.index];
+    if (byIndex && byIndex.name === ref.name) return byIndex;
+
+    let best: Track<typeof API_VERSION> | null = null;
+    let bestDistance = Infinity;
+    tracks.forEach((track, index) => {
+      if (track.name !== ref.name) return;
+      const distance = Math.abs(index - ref.index);
+      if (distance < bestDistance) {
+        best = track;
+        bestDistance = distance;
+      }
+    });
+    return best;
+  }
+
+  function setGroupProperty(groupId: string, action: GroupAction, value: boolean) {
+    const group = currentGroups().find((g) => g.id === groupId);
+    if (!group) return;
+    for (const ref of group.tracks) {
+      const track = findTrack(ref);
+      if (!track) continue;
+      applyAction(track, action, value);
+    }
+  }
+
+  function commandIdsForGroup(groupId: string) {
+    const ids = {} as Record<GroupAction, { onId: string; offId: string }>;
+    for (const action of GROUP_ACTIONS) {
+      ids[action] = {
+        onId: `grouper.${action}.on.${groupId}`,
+        offId: `grouper.${action}.off.${groupId}`,
+      };
+    }
+    return ids;
+  }
+
+  function ensureGroupCommandsRegistered(groupId: string) {
+    const ids = commandIdsForGroup(groupId);
+    for (const action of GROUP_ACTIONS) {
+      const { onId, offId } = ids[action];
+      if (!registeredCommandIds.has(onId)) {
+        commands.registerCommand(onId, () => setGroupProperty(groupId, action, true));
+        registeredCommandIds.add(onId);
+      }
+      if (!registeredCommandIds.has(offId)) {
+        commands.registerCommand(offId, () => setGroupProperty(groupId, action, false));
+        registeredCommandIds.add(offId);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * Rebuilds the context-menu entries from whichever project's groups are
+   * current right now. Called at startup and whenever the manage dialog is
+   * opened or saved — those are the only points this extension can resync
+   * to a different Live Set, since the SDK has no "project changed" event.
+   * If you switch Sets without opening "Manage Track Groups…" first, menu
+   * entries may still show the previous Set's group names until you do;
+   * triggering them is harmless (setGroupProperty re-reads the current
+   * project's groups and no-ops if the id isn't found there).
+   */
+  async function refreshGroupContextMenus() {
+    for (const unregister of groupMenuUnregisterFns) {
+      await unregister();
+    }
+    groupMenuUnregisterFns = [];
+
+    for (const group of currentGroups()) {
+      const ids = ensureGroupCommandsRegistered(group.id);
+      for (const scope of TRACK_SCOPES) {
+        for (const action of GROUP_ACTIONS) {
+          const { onId, offId } = ids[action];
+          const { on, off } = ACTION_LABELS[action];
+          const unregisterOn = await ui.registerContextMenuAction(
+            scope,
+            `${on}: ${group.name}`,
+            onId,
+          );
+          const unregisterOff = await ui.registerContextMenuAction(
+            scope,
+            `${off}: ${group.name}`,
+            offId,
+          );
+          groupMenuUnregisterFns.push(unregisterOn, unregisterOff);
+        }
+      }
+    }
+  }
+
+  async function openManageDialog() {
+    // Resync to whatever project is current before showing anything, in
+    // case the user switched Live Sets since the last sync point.
+    await refreshGroupContextMenus();
+    const groups = currentGroups();
+
+    const tracks = application.song.tracks.map((track, index) => ({
+      index,
+      name: track.name,
+      type: track instanceof MidiTrack ? "midi" : "audio",
+      // Live state snapshot — reflects the moment the dialog opens, not
+      // continuously; the dialog has no live connection back to Live.
+      arm: track.arm,
+      solo: track.solo,
+      mute: track.mute,
+    }));
+    // Escape "<" so a track/group name containing "</script>" can't break
+    // out of the inline <script> tag the JSON is embedded in below.
+    const initialData = JSON.stringify({ tracks, groups }).replace(/</g, "\\u003c");
+    const html = bundledInterface.replace(
+      "/*__INITIAL_DATA__*/",
+      `window.__INITIAL_DATA__ = ${initialData};`,
+    );
+    const url = `data:text/html,${encodeURIComponent(html)}`;
+
+    let result: string;
+    try {
+      result = await ui.showModalDialog(url, 640, 640);
+    } catch {
+      return;
+    }
+    if (!result) return;
+
+    let saved: TrackGroup[];
+    try {
+      saved = JSON.parse(result);
+    } catch (error) {
+      console.log(`grouper: could not parse dialog result: ${error}`);
+      return;
+    }
+
+    saveGroups(groupsStoragePath(), saved);
+    await refreshGroupContextMenus();
+  }
+
+  commands.registerCommand("grouper.manageGroups", () => {
+    openManageDialog();
+  });
+
+  for (const scope of TRACK_SCOPES) {
+    ui.registerContextMenuAction(
+      scope,
+      "Manage Track Groups…",
+      "grouper.manageGroups",
+    ).catch((error) => {
+      console.log(`grouper: failed to register menu action: ${error}`);
+    });
+  }
+
+  refreshGroupContextMenus().catch((error) => {
+    console.log(`grouper: failed to register group menus: ${error}`);
+  });
+
+  registerNativeGroupActions(context);
+}
+
+/**
+ * Arm/Solo/Mute for Ableton's own built-in Group Tracks — completely
+ * separate from Grouper's saved groups above. "Children" here means every
+ * track whose `groupTrack` points at the one that was right-clicked, per
+ * Live's native track hierarchy — no persistence, no project-key hashing,
+ * nothing to save, since the SDK already exposes this relationship
+ * directly (`Track.groupTrack`).
+ *
+ * The SDK has no dedicated ContextMenuScope for group tracks — only
+ * "AudioTrack" | "MidiTrack" — so these register on the same two scopes as
+ * everything else and rely on a Group Track presenting itself as one of
+ * those for the menu to fire at all. Untested against real Live; if the
+ * menu never appears when right-clicking an actual group track, that
+ * assumption is what to revisit first.
+ *
+ * Also note: the SDK gives no way to show a menu item only on tracks that
+ * actually have children, so these six entries appear on every track.
+ * Clicking one on a track with no children is a harmless no-op (logged,
+ * not surfaced to the user) rather than an error.
+ */
+function registerNativeGroupActions(context: ExtensionContext<typeof API_VERSION>) {
+  const { application, commands, ui } = context;
+
+  function findChildTracks(groupTrack: Track<typeof API_VERSION>): Track<typeof API_VERSION>[] {
+    const groupId = groupTrack.handle.id.toString();
+    return application.song.tracks.filter(
+      (t) => t.groupTrack?.handle.id.toString() === groupId,
+    );
+  }
+
+  function setNativeGroupProperty(handle: Handle, action: GroupAction, value: boolean) {
+    const track = context.getObjectFromHandle(handle, Track);
+    const children = findChildTracks(track);
+    if (children.length === 0) {
+      console.log(
+        `grouper: "${track.name}" has no child tracks (not a group, or an empty one) — nothing to ${action}.`,
+      );
+      return;
+    }
+    for (const child of children) {
+      applyAction(child, action, value);
+    }
+  }
+
+  for (const action of GROUP_ACTIONS) {
+    commands.registerCommand(`grouper.native.${action}.on`, (handle) =>
+      setNativeGroupProperty(handle as Handle, action, true),
+    );
+    commands.registerCommand(`grouper.native.${action}.off`, (handle) =>
+      setNativeGroupProperty(handle as Handle, action, false),
+    );
+  }
+
+  for (const scope of TRACK_SCOPES) {
+    for (const action of GROUP_ACTIONS) {
+      const { on, off } = NATIVE_ACTION_LABELS[action];
+      ui.registerContextMenuAction(scope, on, `grouper.native.${action}.on`).catch(
+        (error: unknown) => {
+          console.log(`grouper: failed to register "${on}": ${error}`);
+        },
+      );
+      ui.registerContextMenuAction(scope, off, `grouper.native.${action}.off`).catch(
+        (error: unknown) => {
+          console.log(`grouper: failed to register "${off}": ${error}`);
+        },
+      );
+    }
+  }
+}
+
+function applyAction(track: Track<typeof API_VERSION>, action: GroupAction, value: boolean) {
+  if (action === "arm") track.arm = value;
+  else if (action === "solo") track.solo = value;
+  else track.mute = value;
+}
+
+function loadGroups(storagePath: string | undefined): TrackGroup[] {
+  if (!storagePath) return [];
+  try {
+    const raw = fs.readFileSync(storagePath, "utf8");
+    return JSON.parse(raw);
+  } catch {
+    return [];
+  }
+}
+
+function saveGroups(storagePath: string | undefined, groups: TrackGroup[]) {
+  if (!storagePath) return;
+  fs.mkdirSync(path.dirname(storagePath), { recursive: true });
+  fs.writeFileSync(storagePath, JSON.stringify(groups, null, 2));
+}

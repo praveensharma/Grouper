@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Grouper</title>
+    <script>
+      /*__INITIAL_DATA__*/
+    </script>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #262626;
+        --panel: #2c2c2c;
+        --panel-2: #333333;
+        --border: #3f3f3f;
+        --border-soft: #383838;
+        --text: #ececec;
+        --text-dim: #9a9a9a;
+        --text-faint: #6b6b6b;
+        --accent: #e0876a;
+        --accent-strong: #f2a488;
+        --radius: 6px;
+        --radius-sm: 4px;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 18px 18px 14px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-size: 12.5px;
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        overflow: hidden;
+      }
+
+      /* ---- Header ---- */
+      .head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-bottom: 2px;
+        flex-shrink: 0;
+      }
+      h1 {
+        font-size: 14px;
+        font-weight: 600;
+        margin: 0;
+        letter-spacing: 0.2px;
+      }
+      .subtitle {
+        color: var(--text-dim);
+        margin: 3px 0 14px;
+        line-height: 1.45;
+        flex-shrink: 0;
+      }
+      .badge-legend b {
+        display: inline-block;
+        min-width: 14px;
+        padding: 0 2px;
+        border-radius: 3px;
+        border: 1px solid var(--border);
+        text-align: center;
+        font-size: 9px;
+        color: var(--text-dim);
+      }
+
+      /* ---- Toolbar ---- */
+      .toolbar {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 12px;
+        flex-shrink: 0;
+      }
+      .search {
+        flex: 1;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        color: var(--text);
+        padding: 6px 10px;
+        font-size: 12px;
+        outline: none;
+        transition: border-color 0.12s ease;
+      }
+      .search::placeholder {
+        color: var(--text-faint);
+      }
+      .search:focus {
+        border-color: var(--accent);
+      }
+
+      button {
+        background: var(--panel-2);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        padding: 6px 12px;
+        font-size: 12px;
+        cursor: pointer;
+        transition: background 0.12s ease, border-color 0.12s ease;
+      }
+      button:hover {
+        background: #3a3a3a;
+        border-color: #4c4c4c;
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #201410;
+        font-weight: 600;
+      }
+      button.primary:hover {
+        background: var(--accent-strong);
+        border-color: var(--accent-strong);
+      }
+      button.ghost {
+        background: transparent;
+        border-color: var(--border);
+        color: var(--text-dim);
+      }
+      button.ghost:hover {
+        color: var(--text);
+        background: var(--panel-2);
+      }
+
+      /* ---- Grid ---- */
+      .grid-wrapper {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        border: 1px solid var(--border-soft);
+        border-radius: var(--radius);
+        background: var(--panel);
+      }
+      table {
+        border-collapse: separate;
+        border-spacing: 0;
+        width: 100%;
+        table-layout: fixed;
+      }
+
+      /* corner + track column */
+      col.track-col {
+        width: 214px;
+      }
+      th.track-col,
+      td.track-col {
+        position: sticky;
+        left: 0;
+        z-index: 2;
+        background: var(--panel);
+        text-align: left;
+        width: 214px;
+      }
+      th.corner {
+        z-index: 3;
+        background: var(--panel);
+      }
+
+      thead th {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        background: var(--panel);
+        border-bottom: 1px solid var(--border-soft);
+        padding: 8px 6px;
+        font-weight: 500;
+      }
+      thead th.track-col {
+        z-index: 3;
+      }
+
+      td {
+        border-bottom: 1px solid var(--border-soft);
+        padding: 0;
+      }
+      td.track-col {
+        padding: 7px 10px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        border-right: 1px solid var(--border-soft);
+      }
+
+      tbody tr:last-child td {
+        border-bottom: none;
+      }
+
+      tbody tr.row-hover td {
+        background: #303030;
+      }
+      tbody tr.row-hover td.track-col {
+        background: #343434;
+      }
+
+      /* track name cell */
+      .track-name {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .track-type-badge {
+        flex-shrink: 0;
+        width: 15px;
+        height: 15px;
+        border-radius: 4px;
+        font-size: 9px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #1c1c1c;
+      }
+      .track-type-badge.midi {
+        background: #7fd88f;
+      }
+      .track-type-badge.audio {
+        background: #7fb8e0;
+      }
+      .track-name span.label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        flex: 1;
+        min-width: 0;
+      }
+
+      /* live arm/solo/mute state badges — read-only snapshot as of dialog open */
+      .state-badges {
+        flex-shrink: 0;
+        display: flex;
+        gap: 3px;
+      }
+      .state-badge {
+        width: 14px;
+        height: 14px;
+        border-radius: 3px;
+        font-size: 8.5px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid var(--border);
+        color: transparent;
+        background: transparent;
+      }
+      .state-badge.on {
+        border-color: transparent;
+        color: #201410;
+      }
+      .state-badge.arm.on {
+        background: #e05a5a;
+      }
+      .state-badge.solo.on {
+        background: #e0c76a;
+      }
+      .state-badge.mute.on {
+        background: #9a9aa8;
+      }
+
+      /* group header cell */
+      .group-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 90px;
+        padding: 0 4px;
+      }
+      .group-dot {
+        flex-shrink: 0;
+        width: 13px;
+        height: 13px;
+        border-radius: 50%;
+        cursor: pointer;
+        border: 1.5px solid rgba(255, 255, 255, 0.25);
+        transition: transform 0.08s ease;
+      }
+      .group-dot:hover {
+        transform: scale(1.15);
+      }
+      .group-dot:active {
+        transform: scale(0.92);
+      }
+      input.group-name-input {
+        flex: 1;
+        min-width: 0;
+        width: 100%;
+        background: transparent;
+        color: var(--text);
+        border: 1px solid transparent;
+        border-radius: 3px;
+        padding: 3px 5px;
+        font-size: 12px;
+        font-weight: 600;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      input.group-name-input:hover {
+        background: var(--panel-2);
+      }
+      input.group-name-input:focus {
+        outline: none;
+        background: var(--panel-2);
+        border-color: var(--border);
+      }
+      .delete-btn {
+        flex-shrink: 0;
+        background: none;
+        border: none;
+        color: var(--text-faint);
+        cursor: pointer;
+        font-size: 13px;
+        line-height: 1;
+        padding: 2px 3px;
+        border-radius: 3px;
+        opacity: 0;
+        transition: opacity 0.1s ease, color 0.1s ease;
+      }
+      th:hover .delete-btn {
+        opacity: 1;
+      }
+      .delete-btn:hover {
+        color: #ff8a8a;
+        background: rgba(255, 138, 138, 0.12);
+      }
+
+      /* matrix cell */
+      td.cell {
+        text-align: center;
+        cursor: pointer;
+        user-select: none;
+        border-right: 1px solid var(--border-soft);
+      }
+      .cell-inner {
+        width: 100%;
+        height: 34px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .swatch {
+        width: 17px;
+        height: 17px;
+        border-radius: 5px;
+        border: 1.5px solid var(--border);
+        transition: transform 0.08s ease, background 0.08s ease, border-color 0.08s ease;
+      }
+      td.cell:hover .swatch {
+        border-color: var(--text-dim);
+        transform: scale(1.08);
+      }
+      td.cell.active .swatch {
+        border-color: transparent;
+      }
+      td.cell.active:hover .swatch {
+        filter: brightness(1.12);
+      }
+
+      col.group-col {
+        width: 124px;
+      }
+
+      /* ---- empty states ---- */
+      .empty-state {
+        padding: 40px 20px;
+        text-align: center;
+        color: var(--text-dim);
+      }
+      .empty-state .big {
+        font-size: 26px;
+        margin-bottom: 8px;
+        opacity: 0.5;
+      }
+
+      /* ---- footer ---- */
+      .footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 14px;
+        flex-shrink: 0;
+      }
+      .hint {
+        color: var(--text-faint);
+        font-size: 11px;
+      }
+      .footer-actions {
+        display: flex;
+        gap: 8px;
+      }
+
+      ::-webkit-scrollbar {
+        width: 9px;
+        height: 9px;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: #444;
+        border-radius: 5px;
+        border: 2px solid var(--panel);
+      }
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="head">
+      <h1>Track Groups</h1>
+    </div>
+    <p class="subtitle">
+      Click a cell to add a track to a group. Drag across cells to paint several at
+      once. Every group gets Arm, Solo, and Mute actions on your tracks' right-click
+      menus once you save. The <span class="badge-legend"><b>R</b> <b>S</b> <b>M</b></span>
+      badges next to each track show its current state as of opening this dialog.
+    </p>
+
+    <div class="toolbar">
+      <input
+        id="search-input"
+        class="search"
+        type="text"
+        placeholder="Filter tracks…"
+      />
+      <button id="add-group-btn" class="primary">+ New Group</button>
+    </div>
+
+    <div class="grid-wrapper">
+      <table id="group-table"></table>
+    </div>
+
+    <div class="footer">
+      <span class="hint" id="hint-text"></span>
+      <div class="footer-actions">
+        <button id="cancel-btn" class="ghost">Cancel</button>
+        <button id="save-btn" class="primary">Save</button>
+      </div>
+    </div>
+
+    <script>
+      const data = window.__INITIAL_DATA__ || { tracks: [], groups: [] };
+      const allTracks = data.tracks;
+
+      // Auto-assigned group color palette — cycles if there are more groups
+      // than colors. Chosen to read clearly against the dark background and
+      // stay distinguishable from each other.
+      const PALETTE = [
+        "#e0876a", // amber (matches the primary accent)
+        "#7fb8e0", // sky
+        "#7fd88f", // mint
+        "#d888e0", // orchid
+        "#e0c76a", // gold
+        "#8f9be0", // periwinkle
+        "#e08f9b", // rose
+        "#6ad4c9", // teal
+      ];
+
+      // Working copy: each group's tracks as a Set of track indices for
+      // fast toggling while editing.
+      const groups = data.groups.map((g, i) => ({
+        id: g.id,
+        name: g.name,
+        color: PALETTE[i % PALETTE.length],
+        selected: new Set(g.tracks.map((t) => t.index)),
+      }));
+      let nextColorIndex = groups.length;
+      let filterText = "";
+
+      // Drag-paint state: while the mouse is down, every cell the pointer
+      // passes over is set to the same value as the first cell that was
+      // clicked (so a drag started on an empty cell paints "on", and a drag
+      // started on a filled cell paints "off").
+      let painting = false;
+      let paintValue = true;
+
+      function uuid() {
+        if (window.crypto && window.crypto.randomUUID) {
+          return window.crypto.randomUUID();
+        }
+        return "g-" + Math.random().toString(36).slice(2) + Date.now();
+      }
+
+      function visibleTracks() {
+        if (!filterText) return allTracks;
+        const needle = filterText.toLowerCase();
+        return allTracks.filter((t) => t.name.toLowerCase().includes(needle));
+      }
+
+      function setCell(group, trackIndex, value) {
+        if (value) group.selected.add(trackIndex);
+        else group.selected.delete(trackIndex);
+      }
+
+      const STATE_KEYS = [
+        ["arm", "R"],
+        ["solo", "S"],
+        ["mute", "M"],
+      ];
+
+      /** Read-only R/S/M badges showing a track's arm/solo/mute state as of dialog open. */
+      function buildStateBadges(track) {
+        const wrap = document.createElement("div");
+        wrap.className = "state-badges";
+        for (const [key, letter] of STATE_KEYS) {
+          const badge = document.createElement("div");
+          const active = !!track[key];
+          badge.className = "state-badge " + key + (active ? " on" : "");
+          badge.textContent = letter;
+          wrap.appendChild(badge);
+        }
+        return wrap;
+      }
+
+      function render() {
+        const table = document.getElementById("group-table");
+        table.innerHTML = "";
+        updateHint();
+
+        const tracks = visibleTracks();
+
+        if (allTracks.length === 0) {
+          table.innerHTML =
+            '<tr><td><div class="empty-state"><div class="big">♪</div>No tracks in this Live Set yet.</div></td></tr>';
+          return;
+        }
+
+        if (groups.length === 0) {
+          table.innerHTML =
+            '<tr><td><div class="empty-state"><div class="big">▦</div>No groups yet — click <strong>+ New Group</strong> to start.</div></td></tr>';
+          return;
+        }
+
+        const colgroup = document.createElement("colgroup");
+        const trackCol = document.createElement("col");
+        trackCol.className = "track-col";
+        colgroup.appendChild(trackCol);
+        for (const _ of groups) {
+          const col = document.createElement("col");
+          col.className = "group-col";
+          colgroup.appendChild(col);
+        }
+        table.appendChild(colgroup);
+
+        const thead = document.createElement("thead");
+        const headRow = document.createElement("tr");
+
+        const corner = document.createElement("th");
+        corner.className = "corner track-col";
+        headRow.appendChild(corner);
+
+        for (const group of groups) {
+          const th = document.createElement("th");
+
+          const wrap = document.createElement("div");
+          wrap.className = "group-head";
+
+          const dot = document.createElement("div");
+          dot.className = "group-dot";
+          dot.style.background = group.color;
+          const allOn = tracks.length > 0 && tracks.every((t) => group.selected.has(t.index));
+          dot.title = allOn ? "Clear all" : "Select all";
+          dot.addEventListener("click", () => {
+            const turnOn = !tracks.every((t) => group.selected.has(t.index));
+            for (const t of tracks) setCell(group, t.index, turnOn);
+            render();
+          });
+
+          const input = document.createElement("input");
+          input.className = "group-name-input";
+          input.value = group.name;
+          input.placeholder = "Group name";
+          input.addEventListener("input", (e) => {
+            group.name = e.target.value;
+          });
+          input.addEventListener("click", (e) => e.stopPropagation());
+
+          const del = document.createElement("button");
+          del.className = "delete-btn";
+          del.textContent = "✕";
+          del.title = "Delete group";
+          del.addEventListener("click", () => {
+            const idx = groups.indexOf(group);
+            if (idx !== -1) groups.splice(idx, 1);
+            render();
+          });
+
+          wrap.appendChild(dot);
+          wrap.appendChild(input);
+          wrap.appendChild(del);
+          th.appendChild(wrap);
+          headRow.appendChild(th);
+        }
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        const tbody = document.createElement("tbody");
+
+        if (tracks.length === 0) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = groups.length + 1;
+          td.innerHTML = '<div class="empty-state">No tracks match your filter.</div>';
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+        }
+
+        for (const track of tracks) {
+          const row = document.createElement("tr");
+          row.addEventListener("mouseenter", () => row.classList.add("row-hover"));
+          row.addEventListener("mouseleave", () => row.classList.remove("row-hover"));
+
+          const nameCell = document.createElement("td");
+          nameCell.className = "track-col";
+          const nameWrap = document.createElement("div");
+          nameWrap.className = "track-name";
+          const badge = document.createElement("div");
+          badge.className = "track-type-badge " + (track.type === "midi" ? "midi" : "audio");
+          badge.textContent = track.type === "midi" ? "M" : "A";
+          const label = document.createElement("span");
+          label.className = "label";
+          label.textContent = track.name;
+          nameWrap.appendChild(badge);
+          nameWrap.appendChild(label);
+          nameWrap.appendChild(buildStateBadges(track));
+          nameCell.appendChild(nameWrap);
+          const stateWords = [
+            track.arm ? "armed" : null,
+            track.solo ? "soloed" : null,
+            track.mute ? "muted" : null,
+          ].filter(Boolean);
+          nameCell.title =
+            stateWords.length > 0
+              ? `${track.name} — ${stateWords.join(", ")}`
+              : track.name;
+          row.appendChild(nameCell);
+
+          for (const group of groups) {
+            const cell = document.createElement("td");
+            cell.className = "cell" + (group.selected.has(track.index) ? " active" : "");
+
+            const inner = document.createElement("div");
+            inner.className = "cell-inner";
+            const swatch = document.createElement("div");
+            swatch.className = "swatch";
+            swatch.style.background = group.selected.has(track.index) ? group.color : "transparent";
+            inner.appendChild(swatch);
+            cell.appendChild(inner);
+
+            cell.addEventListener("mousedown", (e) => {
+              e.preventDefault();
+              painting = true;
+              paintValue = !group.selected.has(track.index);
+              setCell(group, track.index, paintValue);
+              refreshCell(cell, swatch, group.color, paintValue);
+            });
+            cell.addEventListener("mouseenter", () => {
+              if (!painting) return;
+              setCell(group, track.index, paintValue);
+              refreshCell(cell, swatch, group.color, paintValue);
+            });
+
+            row.appendChild(cell);
+          }
+
+          tbody.appendChild(row);
+        }
+        table.appendChild(tbody);
+      }
+
+      function refreshCell(cell, swatch, color, active) {
+        cell.classList.toggle("active", active);
+        swatch.style.background = active ? color : "transparent";
+      }
+
+      document.addEventListener("mouseup", () => {
+        if (painting) {
+          painting = false;
+          updateHint();
+        }
+      });
+      // In case the mouse is released outside the window.
+      document.addEventListener("mouseleave", () => {
+        painting = false;
+      });
+
+      function updateHint() {
+        const hint = document.getElementById("hint-text");
+        const groupWord = groups.length === 1 ? "group" : "groups";
+        const trackWord = allTracks.length === 1 ? "track" : "tracks";
+        hint.textContent = `${groups.length} ${groupWord} · ${allTracks.length} ${trackWord}`;
+      }
+
+      document.getElementById("search-input").addEventListener("input", (e) => {
+        filterText = e.target.value.trim();
+        render();
+      });
+
+      document.getElementById("add-group-btn").addEventListener("click", () => {
+        groups.push({
+          id: uuid(),
+          name: `Group ${groups.length + 1}`,
+          color: PALETTE[nextColorIndex % PALETTE.length],
+          selected: new Set(),
+        });
+        nextColorIndex++;
+        render();
+        const inputs = document.querySelectorAll(".group-name-input");
+        const last = inputs[inputs.length - 1];
+        if (last) {
+          last.focus();
+          last.select();
+        }
+      });
+
+      function closeWithResult(result) {
+        const message = { method: "close_and_send", params: [result] };
+        if (window.webkit?.messageHandlers?.live) {
+          window.webkit.messageHandlers.live.postMessage(message);
+        } else if (window.chrome?.webview) {
+          window.chrome.webview.postMessage(message);
+        }
+      }
+
+      document.getElementById("cancel-btn").addEventListener("click", () => {
+        closeWithResult("");
+      });
+
+      document.getElementById("save-btn").addEventListener("click", () => {
+        const payload = groups
+          .filter((g) => g.name.trim().length > 0)
+          .map((g) => ({
+            id: g.id,
+            name: g.name.trim(),
+            tracks: allTracks.filter((t) => g.selected.has(t.index)),
+          }));
+        closeWithResult(JSON.stringify(payload));
+      });
+
+      render();
+    </script>
+  </body>
+</html>
