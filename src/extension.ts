@@ -295,6 +295,10 @@ export function activate(activation: ActivationContext) {
  * Clicking one on a track with no children is a harmless no-op (logged,
  * not surfaced to the user) rather than an error.
  */
+// Trimmed to just arm/disarm for now to keep the right-click menu less
+// busy — flip back to GROUP_ACTIONS to re-enable Solo/Mute Group Track.
+const NATIVE_GROUP_ACTIONS: GroupAction[] = ["arm"];
+
 function registerNativeGroupActions(context: ExtensionContext<typeof API_VERSION>) {
   const { application, commands, ui } = context;
 
@@ -319,7 +323,7 @@ function registerNativeGroupActions(context: ExtensionContext<typeof API_VERSION
     }
   }
 
-  for (const action of GROUP_ACTIONS) {
+  for (const action of NATIVE_GROUP_ACTIONS) {
     commands.registerCommand(`grouper.native.${action}.on`, (handle) =>
       setNativeGroupProperty(handle as Handle, action, true),
     );
@@ -329,7 +333,7 @@ function registerNativeGroupActions(context: ExtensionContext<typeof API_VERSION
   }
 
   for (const scope of TRACK_SCOPES) {
-    for (const action of GROUP_ACTIONS) {
+    for (const action of NATIVE_GROUP_ACTIONS) {
       const { on, off } = NATIVE_ACTION_LABELS[action];
       ui.registerContextMenuAction(scope, on, `grouper.native.${action}.on`).catch(
         (error: unknown) => {
