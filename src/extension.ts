@@ -277,23 +277,24 @@ export function activate(activation: ActivationContext) {
 
 /**
  * Arm/Solo/Mute for Ableton's own built-in Group Tracks — completely
- * separate from Grouper's saved groups above. "Children" here means every
- * track whose `groupTrack` points at the one that was right-clicked, per
- * Live's native track hierarchy — no persistence, no project-key hashing,
- * nothing to save, since the SDK already exposes this relationship
- * directly (`Track.groupTrack`).
+ * separate from Grouper's saved groups above. No persistence, no
+ * project-key hashing, nothing to save, since the SDK already exposes
+ * Live's native hierarchy directly via `Track.groupTrack`.
  *
- * The SDK has no dedicated ContextMenuScope for group tracks — only
- * "AudioTrack" | "MidiTrack" — so these register on the same two scopes as
- * everything else and rely on a Group Track presenting itself as one of
- * those for the menu to fire at all. Untested against real Live; if the
- * menu never appears when right-clicking an actual group track, that
- * assumption is what to revisit first.
+ * Confirmed against real Live: a Group Track's own header does not fire
+ * either the "AudioTrack" or "MidiTrack" ContextMenuScope (the SDK's beta
+ * type definitions have no dedicated Group Track scope at all), so a menu
+ * item can never be registered directly on a group's own right-click menu
+ * in this API version. Instead, these actions trigger from any *member*
+ * track of a group — regular AudioTrack/MidiTrack instances, so the scope
+ * fires normally — and resolve the whole family (every sibling, including
+ * whichever track you actually clicked) via that track's `groupTrack`
+ * pointer.
  *
  * Also note: the SDK gives no way to show a menu item only on tracks that
- * actually have children, so these six entries appear on every track.
- * Clicking one on a track with no children is a harmless no-op (logged,
- * not surfaced to the user) rather than an error.
+ * belong to a group, so these entries appear on every track. Clicking one
+ * on a track with no group is a harmless no-op (logged, not surfaced to
+ * the user) rather than an error.
  */
 // Trimmed to just arm/disarm for now to keep the right-click menu less
 // busy — flip back to GROUP_ACTIONS to re-enable Solo/Mute Group Track.
@@ -309,17 +310,34 @@ function registerNativeGroupActions(context: ExtensionContext<typeof API_VERSION
     );
   }
 
+  /**
+   * Resolves the right-clicked track to "the whole group family" it should
+   * act on. If the track itself has children, use those (kept in case a
+   * future Live/SDK version does surface group headers under these
+   * scopes). Otherwise, if the track is a member of a group, act on every
+   * sibling under that same parent, including the clicked track itself.
+   */
+  function resolveGroupFamily(clicked: Track<typeof API_VERSION>): Track<typeof API_VERSION>[] {
+    const ownChildren = findChildTracks(clicked);
+    if (ownChildren.length > 0) return ownChildren;
+
+    const parent = clicked.groupTrack;
+    if (parent) return findChildTracks(parent);
+
+    return [];
+  }
+
   function setNativeGroupProperty(handle: Handle, action: GroupAction, value: boolean) {
     const track = context.getObjectFromHandle(handle, Track);
-    const children = findChildTracks(track);
-    if (children.length === 0) {
+    const family = resolveGroupFamily(track);
+    if (family.length === 0) {
       console.log(
-        `grouper: "${track.name}" has no child tracks (not a group, or an empty one) — nothing to ${action}.`,
+        `grouper: "${track.name}" isn't in a Group Track — nothing to ${action}.`,
       );
       return;
     }
-    for (const child of children) {
-      applyAction(child, action, value);
+    for (const member of family) {
+      applyAction(member, action, value);
     }
   }
 

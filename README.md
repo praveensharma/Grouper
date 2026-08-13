@@ -32,16 +32,21 @@ so different projects keep independent group definitions.
 
 ## Native Group Track actions
 
-Right-click any track and you'll see **Arm Group Track**, **Disarm Group Track**,
-**Solo Group Track**, **Unsolo Group Track**, **Mute Group Track**, and
-**Unmute Group Track**. These act on the native Ableton Group Track hierarchy
-(`Track.groupTrack`) — no configuration needed, and nothing is persisted to disk.
+Right-click any track that belongs to a native Ableton Group Track and you'll see
+**Arm Group Track** / **Disarm Group Track** (Solo/Mute are currently disabled — see
+below). This acts on the native Group Track hierarchy (`Track.groupTrack`) — no
+configuration needed, and nothing is persisted to disk.
 
-Click one on an actual Group Track and every child track (including nested children)
-gets the corresponding action applied. Click one on a normal, non-group track and it's a
-harmless no-op — the extension's SDK access doesn't expose a context menu scope specific
-to Group Tracks, so these six entries appear on every track's menu rather than only on
-group tracks.
+**Right-click a track that's *inside* the group, not the group's own header** — Live's
+Extensions SDK (beta) doesn't currently expose a context-menu hook on a Group Track's own
+header, only on ordinary Audio/MIDI tracks. So Grouper resolves the whole family from
+whichever member track you clicked, and applies the action to every sibling under that
+same group, including the one you clicked. Clicking this on a track that isn't in any
+group is a harmless no-op.
+
+Solo/Mute Group Track are commented out in the source (`NATIVE_GROUP_ACTIONS` in
+`src/extension.ts`) to keep the right-click menu shorter — flip that constant back to
+`GROUP_ACTIONS` to re-enable them.
 
 ## Development
 
