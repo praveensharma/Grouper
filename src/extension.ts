@@ -31,6 +31,23 @@ interface TrackGroup {
   tracks: TrackRef[];
 }
 
+type ModeId = "record" | "playback";
+
+interface TrackModeState extends TrackRef {
+  arm: boolean;
+  mute: boolean;
+}
+
+interface TrackMode {
+  id: ModeId;
+  tracks: TrackModeState[];
+}
+
+interface StoredConfiguration {
+  groups: TrackGroup[];
+  modes: TrackMode[];
+}
+
 /** The three toggleable track properties a group can drive. */
 type GroupAction = "arm" | "solo" | "mute";
 
@@ -40,6 +57,11 @@ const ACTION_LABELS: Record<GroupAction, { on: string; off: string }> = {
   arm: { on: "Arm Group", off: "Disarm Group" },
   solo: { on: "Solo Group", off: "Unsolo Group" },
   mute: { on: "Mute Group", off: "Unmute Group" },
+};
+
+const MODE_LABELS: Record<ModeId, string> = {
+  record: "Apply Record Mode",
+  playback: "Apply Playback Mode",
 };
 
 /**
@@ -106,8 +128,12 @@ export function activate(activation: ActivationContext) {
   }
 
   /** Always reads from disk — never trust a cached copy across a potential project switch. */
+  function currentConfiguration(): StoredConfiguration {
+    return loadConfiguration(groupsStoragePath());
+  }
+
   function currentGroups(): TrackGroup[] {
-    return loadGroups(groupsStoragePath());
+    return currentConfiguration().groups;
   }
 
   /**
@@ -142,6 +168,34 @@ export function activate(activation: ActivationContext) {
       if (!track) continue;
       applyAction(track, action, value);
     }
+  }
+
+  function applyMode(modeId: ModeId) {
+    const mode = currentConfiguration().modes.find((candidate) => candidate.id === modeId);
+    if (!mode) {
+      console.log(`grouper: ${modeId} mode has not been captured yet.`);
+      return;
+    }
+
+    // Make the complete mode change one user-facing undo step. Unarm first so
+    // switching modes never leaves a stale armed track behind; then restore
+    // the saved arm and mute values explicitly rather than toggling them.
+    context.withinTransaction(() => {
+      const resolved = mode.tracks
+        .map((state) => ({ state, track: findTrack(state) }))
+        .filter(
+          (item): item is { state: TrackModeState; track: Track<typeof API_VERSION> } =>
+            item.track !== null,
+        );
+
+      for (const { state, track } of resolved) {
+        if (!state.arm) setTrackPropertySafely(track, "arm", false);
+      }
+      for (const { state, track } of resolved) {
+        if (state.arm) setTrackPropertySafely(track, "arm", true);
+        setTrackPropertySafely(track, "mute", state.mute);
+      }
+    });
   }
 
   function commandIdsForGroup(groupId: string) {
@@ -213,7 +267,7 @@ export function activate(activation: ActivationContext) {
     // Resync to whatever project is current before showing anything, in
     // case the user switched Live Sets since the last sync point.
     await refreshGroupContextMenus();
-    const groups = currentGroups();
+    const { groups, modes } = currentConfiguration();
 
     const tracks = application.song.tracks.map((track, index) => ({
       index,
@@ -227,7 +281,7 @@ export function activate(activation: ActivationContext) {
     }));
     // Escape "<" so a track/group name containing "</script>" can't break
     // out of the inline <script> tag the JSON is embedded in below.
-    const initialData = JSON.stringify({ tracks, groups }).replace(/</g, "\\u003c");
+    const initialData = JSON.stringify({ tracks, groups, modes }).replace(/</g, "\\u003c");
     const html = bundledInterface.replace(
       "/*__INITIAL_DATA__*/",
       `window.__INITIAL_DATA__ = ${initialData};`,
@@ -242,7 +296,7 @@ export function activate(activation: ActivationContext) {
     }
     if (!result) return;
 
-    let saved: TrackGroup[];
+    let saved: StoredConfiguration;
     try {
       saved = JSON.parse(result);
     } catch (error) {
@@ -250,7 +304,7 @@ export function activate(activation: ActivationContext) {
       return;
     }
 
-    saveGroups(groupsStoragePath(), saved);
+    saveConfiguration(groupsStoragePath(), saved);
     await refreshGroupContextMenus();
   }
 
@@ -258,10 +312,23 @@ export function activate(activation: ActivationContext) {
     openManageDialog();
   });
 
+  for (const modeId of Object.keys(MODE_LABELS) as ModeId[]) {
+    commands.registerCommand(`grouper.mode.${modeId}`, () => applyMode(modeId));
+  }
+
   for (const scope of TRACK_SCOPES) {
+    for (const modeId of Object.keys(MODE_LABELS) as ModeId[]) {
+      ui.registerContextMenuAction(
+        scope,
+        MODE_LABELS[modeId],
+        `grouper.mode.${modeId}`,
+      ).catch((error) => {
+        console.log(`grouper: failed to register "${MODE_LABELS[modeId]}": ${error}`);
+      });
+    }
     ui.registerContextMenuAction(
       scope,
-      "Manage Track Groups…",
+      "Manage Groups and Modes…",
       "grouper.manageGroups",
     ).catch((error) => {
       console.log(`grouper: failed to register menu action: ${error}`);
@@ -368,23 +435,49 @@ function registerNativeGroupActions(context: ExtensionContext<typeof API_VERSION
 }
 
 function applyAction(track: Track<typeof API_VERSION>, action: GroupAction, value: boolean) {
-  if (action === "arm") track.arm = value;
-  else if (action === "solo") track.solo = value;
-  else track.mute = value;
+  setTrackPropertySafely(track, action, value);
 }
 
-function loadGroups(storagePath: string | undefined): TrackGroup[] {
-  if (!storagePath) return [];
+function setTrackPropertySafely(
+  track: Track<typeof API_VERSION>,
+  action: GroupAction,
+  value: boolean,
+) {
   try {
-    const raw = fs.readFileSync(storagePath, "utf8");
-    return JSON.parse(raw);
-  } catch {
-    return [];
+    if (action === "arm") track.arm = value;
+    else if (action === "solo") track.solo = value;
+    else track.mute = value;
+  } catch (error) {
+    console.log(`grouper: could not set ${action} on "${track.name}": ${error}`);
   }
 }
 
-function saveGroups(storagePath: string | undefined, groups: TrackGroup[]) {
+function loadConfiguration(storagePath: string | undefined): StoredConfiguration {
+  if (!storagePath) return { groups: [], modes: [] };
+  try {
+    const raw = fs.readFileSync(storagePath, "utf8");
+    const parsed = JSON.parse(raw);
+
+    // Versions before 1.1 stored the groups array directly. Accept that
+    // shape indefinitely so upgrading never discards existing groups.
+    if (Array.isArray(parsed)) {
+      return { groups: parsed, modes: [] };
+    }
+
+    return {
+      groups: Array.isArray(parsed?.groups) ? parsed.groups : [],
+      modes: Array.isArray(parsed?.modes) ? parsed.modes : [],
+    };
+  } catch {
+    return { groups: [], modes: [] };
+  }
+}
+
+function saveConfiguration(
+  storagePath: string | undefined,
+  configuration: StoredConfiguration,
+) {
   if (!storagePath) return;
   fs.mkdirSync(path.dirname(storagePath), { recursive: true });
-  fs.writeFileSync(storagePath, JSON.stringify(groups, null, 2));
+  fs.writeFileSync(storagePath, JSON.stringify(configuration, null, 2));
 }
