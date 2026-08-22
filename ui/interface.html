@@ -488,11 +488,15 @@
         { id: "record", name: "Record Mode" },
         { id: "playback", name: "Playback Mode" },
       ];
+      const KNOWN_MODE_IDS = new Set(MODE_DEFINITIONS.map((definition) => definition.id));
       const savedModes = new Map((data.modes || []).map((mode) => [mode.id, mode]));
       const modes = MODE_DEFINITIONS.map((definition) => ({
         ...definition,
         tracks: (savedModes.get(definition.id)?.tracks || []).map((state) => ({ ...state })),
       }));
+      // Modes this build doesn't know how to edit (e.g. saved by a newer
+      // version) are round-tripped unchanged instead of being dropped.
+      const unknownModes = (data.modes || []).filter((mode) => !KNOWN_MODE_IDS.has(mode.id));
 
       // Auto-assigned group color palette — cycles if there are more groups
       // than colors. Chosen to read clearly against the dark background and
@@ -832,9 +836,12 @@
           }));
         const payload = {
           groups: savedGroups,
-          modes: modes
-            .filter((mode) => mode.tracks.length > 0)
-            .map((mode) => ({ id: mode.id, tracks: mode.tracks })),
+          modes: [
+            ...modes
+              .filter((mode) => mode.tracks.length > 0)
+              .map((mode) => ({ id: mode.id, tracks: mode.tracks })),
+            ...unknownModes,
+          ],
         };
         closeWithResult(JSON.stringify(payload));
       });
