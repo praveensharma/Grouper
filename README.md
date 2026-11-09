@@ -15,6 +15,14 @@ Grouper gives you three independent ways to control multiple tracks at once:
    disarm/unsolo/unmute) every child of that track in one click, using Ableton's built-in
    Group Track hierarchy directly. No setup required.
 
+## Install
+
+Use a Live 12 Beta build with Ableton Extensions support. Build the package
+using the [development steps](#development), or use a supplied
+`Grouper-1.1.0.ablx`. Place it in `User Library/Extensions/` and check that
+Grouper is enabled in Live's **Settings → Extensions**. Right-click an Audio
+or MIDI track to open **Manage Groups and Modes…**.
+
 ## Record and Playback modes
 
 1. Put the Set into your desired recording configuration.
@@ -69,6 +77,10 @@ Solo/Mute Group Track are commented out in the source (`NATIVE_GROUP_ACTIONS` in
 `GROUP_ACTIONS` to re-enable them.
 
 ## Development
+
+Use Node.js 24.14.1 or later. If the vendor archives are missing, get the Ableton
+Extensions SDK and CLI `1.0.0-beta.0` archives in `vendor/` with the names
+specified in [package.json](package.json).
 
 ```bash
 npm install
