@@ -17,9 +17,11 @@ const API_VERSION = "1.0.0" as const;
 
 /** A persisted reference to a track. Matched primarily by index, falling
  * back to name if the track list has been reordered since the group was
- * saved (e.g. tracks inserted/removed elsewhere in the set). When multiple
- * tracks share a name, the one whose current index is closest to the
- * originally-saved index is preferred, to reduce ambiguity. */
+ * saved (e.g. tracks inserted/removed elsewhere in the set). If more than
+ * one current track shares that name, the reference is left unresolved
+ * rather than guessed at — groups apply the same value to every member so a
+ * wrong guess was merely redundant, but modes carry a distinct value per
+ * track, where a wrong guess would apply someone else's state. */
 interface TrackRef {
   index: number;
   name: string;
@@ -31,6 +33,23 @@ interface TrackGroup {
   tracks: TrackRef[];
 }
 
+type ModeId = "record" | "playback";
+
+interface TrackModeState extends TrackRef {
+  arm: boolean;
+  mute: boolean;
+}
+
+interface TrackMode {
+  id: ModeId;
+  tracks: TrackModeState[];
+}
+
+interface StoredConfiguration {
+  groups: TrackGroup[];
+  modes: TrackMode[];
+}
+
 /** The three toggleable track properties a group can drive. */
 type GroupAction = "arm" | "solo" | "mute";
 
@@ -40,6 +59,13 @@ const ACTION_LABELS: Record<GroupAction, { on: string; off: string }> = {
   arm: { on: "Arm Group", off: "Disarm Group" },
   solo: { on: "Solo Group", off: "Unsolo Group" },
   mute: { on: "Mute Group", off: "Unmute Group" },
+};
+
+const MODE_IDS: ModeId[] = ["record", "playback"];
+
+const MODE_LABELS: Record<ModeId, string> = {
+  record: "Apply Record Mode",
+  playback: "Apply Playback Mode",
 };
 
 /**
@@ -106,42 +132,74 @@ export function activate(activation: ActivationContext) {
   }
 
   /** Always reads from disk — never trust a cached copy across a potential project switch. */
+  function currentConfiguration(): StoredConfiguration {
+    return loadConfiguration(groupsStoragePath());
+  }
+
   function currentGroups(): TrackGroup[] {
-    return loadGroups(groupsStoragePath());
+    return currentConfiguration().groups;
   }
 
   /**
    * Resolves a saved track reference to a live Track. Prefers an exact
-   * index+name match; otherwise falls back to name, disambiguating between
-   * multiple same-named tracks by picking whichever is closest to the
-   * originally-saved index.
+   * index+name match; otherwise falls back to name, but only when exactly
+   * one current track has that name. If several tracks share the name, the
+   * host has no persistent per-track identifier to break the tie with, so
+   * the reference is left unresolved rather than guessing which one it was.
    */
   function findTrack(ref: TrackRef): Track<typeof API_VERSION> | null {
     const tracks = application.song.tracks;
     const byIndex = tracks[ref.index];
     if (byIndex && byIndex.name === ref.name) return byIndex;
 
-    let best: Track<typeof API_VERSION> | null = null;
-    let bestDistance = Infinity;
-    tracks.forEach((track, index) => {
-      if (track.name !== ref.name) return;
-      const distance = Math.abs(index - ref.index);
-      if (distance < bestDistance) {
-        best = track;
-        bestDistance = distance;
-      }
-    });
-    return best;
+    const nameMatches = tracks.filter((track) => track.name === ref.name);
+    return nameMatches.length === 1 ? nameMatches[0] : null;
+  }
+
+  /** Resolves each ref to a live track, silently dropping ones that no longer resolve. */
+  function resolveTracks<T extends TrackRef>(
+    refs: T[],
+  ): Array<{ ref: T; track: Track<typeof API_VERSION> }> {
+    return refs
+      .map((ref) => ({ ref, track: findTrack(ref) }))
+      .filter(
+        (item): item is { ref: T; track: Track<typeof API_VERSION> } => item.track !== null,
+      );
   }
 
   function setGroupProperty(groupId: string, action: GroupAction, value: boolean) {
     const group = currentGroups().find((g) => g.id === groupId);
     if (!group) return;
-    for (const ref of group.tracks) {
-      const track = findTrack(ref);
-      if (!track) continue;
+    for (const { track } of resolveTracks(group.tracks)) {
       applyAction(track, action, value);
     }
+  }
+
+  function applyMode(modeId: ModeId) {
+    const mode = currentConfiguration().modes.find((candidate) => candidate.id === modeId);
+    if (!mode) {
+      console.log(`grouper: ${modeId} mode has not been captured yet.`);
+      return;
+    }
+
+    // Make the complete mode change one user-facing undo step. Every value
+    // is an absolute assignment (not a toggle), so a single pass produces
+    // the same end state as capturing it did — this does not, and cannot,
+    // guard against Live's own "Exclusive Arm" preference silently
+    // disarming another track as arm is set here; that's Live's behavior,
+    // not something Grouper can override via the Extensions API.
+    context.withinTransaction(() => {
+      const failures = new Set<string>();
+      for (const { ref: state, track } of resolveTracks(mode.tracks)) {
+        if (!setTrackPropertySafely(track, "arm", state.arm)) failures.add(track.name);
+        if (!setTrackPropertySafely(track, "mute", state.mute)) failures.add(track.name);
+      }
+      if (failures.size > 0) {
+        console.log(
+          `grouper: ${modeId} mode applied, but failed to fully update: ${[...failures].join(", ")}`,
+        );
+      }
+    });
   }
 
   function commandIdsForGroup(groupId: string) {
@@ -180,14 +238,17 @@ export function activate(activation: ActivationContext) {
    * entries may still show the previous Set's group names until you do;
    * triggering them is harmless (setGroupProperty re-reads the current
    * project's groups and no-ops if the id isn't found there).
+   *
+   * Accepts an already-loaded groups list so callers that just read or wrote
+   * the configuration can reuse it instead of triggering another disk read.
    */
-  async function refreshGroupContextMenus() {
+  async function refreshGroupContextMenus(groups: TrackGroup[] = currentGroups()) {
     for (const unregister of groupMenuUnregisterFns) {
       await unregister();
     }
     groupMenuUnregisterFns = [];
 
-    for (const group of currentGroups()) {
+    for (const group of groups) {
       const ids = ensureGroupCommandsRegistered(group.id);
       for (const scope of TRACK_SCOPES) {
         for (const action of GROUP_ACTIONS) {
@@ -212,8 +273,8 @@ export function activate(activation: ActivationContext) {
   async function openManageDialog() {
     // Resync to whatever project is current before showing anything, in
     // case the user switched Live Sets since the last sync point.
-    await refreshGroupContextMenus();
-    const groups = currentGroups();
+    const { groups, modes } = currentConfiguration();
+    await refreshGroupContextMenus(groups);
 
     const tracks = application.song.tracks.map((track, index) => ({
       index,
@@ -227,7 +288,7 @@ export function activate(activation: ActivationContext) {
     }));
     // Escape "<" so a track/group name containing "</script>" can't break
     // out of the inline <script> tag the JSON is embedded in below.
-    const initialData = JSON.stringify({ tracks, groups }).replace(/</g, "\\u003c");
+    const initialData = JSON.stringify({ tracks, groups, modes }).replace(/</g, "\\u003c");
     const html = bundledInterface.replace(
       "/*__INITIAL_DATA__*/",
       `window.__INITIAL_DATA__ = ${initialData};`,
@@ -242,7 +303,7 @@ export function activate(activation: ActivationContext) {
     }
     if (!result) return;
 
-    let saved: TrackGroup[];
+    let saved: StoredConfiguration;
     try {
       saved = JSON.parse(result);
     } catch (error) {
@@ -250,18 +311,31 @@ export function activate(activation: ActivationContext) {
       return;
     }
 
-    saveGroups(groupsStoragePath(), saved);
-    await refreshGroupContextMenus();
+    saveConfiguration(groupsStoragePath(), saved);
+    await refreshGroupContextMenus(saved.groups);
   }
 
   commands.registerCommand("grouper.manageGroups", () => {
     openManageDialog();
   });
 
+  for (const modeId of MODE_IDS) {
+    commands.registerCommand(`grouper.mode.${modeId}`, () => applyMode(modeId));
+  }
+
   for (const scope of TRACK_SCOPES) {
+    for (const modeId of MODE_IDS) {
+      ui.registerContextMenuAction(
+        scope,
+        MODE_LABELS[modeId],
+        `grouper.mode.${modeId}`,
+      ).catch((error) => {
+        console.log(`grouper: failed to register "${MODE_LABELS[modeId]}": ${error}`);
+      });
+    }
     ui.registerContextMenuAction(
       scope,
-      "Manage Track Groups…",
+      "Manage Groups and Modes…",
       "grouper.manageGroups",
     ).catch((error) => {
       console.log(`grouper: failed to register menu action: ${error}`);
@@ -368,23 +442,66 @@ function registerNativeGroupActions(context: ExtensionContext<typeof API_VERSION
 }
 
 function applyAction(track: Track<typeof API_VERSION>, action: GroupAction, value: boolean) {
-  if (action === "arm") track.arm = value;
-  else if (action === "solo") track.solo = value;
-  else track.mute = value;
+  setTrackPropertySafely(track, action, value);
 }
 
-function loadGroups(storagePath: string | undefined): TrackGroup[] {
-  if (!storagePath) return [];
+/** Returns false (and logs) if the write throws, so callers that need to
+ * know about partial failure — e.g. to report which tracks a mode change
+ * didn't fully apply to — can aggregate it instead of it disappearing into
+ * the log alongside everything else. */
+function setTrackPropertySafely(
+  track: Track<typeof API_VERSION>,
+  action: GroupAction,
+  value: boolean,
+): boolean {
   try {
-    const raw = fs.readFileSync(storagePath, "utf8");
-    return JSON.parse(raw);
-  } catch {
-    return [];
+    if (action === "arm") track.arm = value;
+    else if (action === "solo") track.solo = value;
+    else track.mute = value;
+    return true;
+  } catch (error) {
+    console.log(`grouper: could not set ${action} on "${track.name}": ${error}`);
+    return false;
   }
 }
 
-function saveGroups(storagePath: string | undefined, groups: TrackGroup[]) {
+function loadConfiguration(storagePath: string | undefined): StoredConfiguration {
+  if (!storagePath) return { groups: [], modes: [] };
+  try {
+    const raw = fs.readFileSync(storagePath, "utf8");
+    const parsed = JSON.parse(raw);
+
+    // Versions before 1.1 stored the groups array directly. Accept that
+    // shape indefinitely so upgrading never discards existing groups.
+    if (Array.isArray(parsed)) {
+      return { groups: parsed, modes: [] };
+    }
+
+    return {
+      groups: Array.isArray(parsed?.groups) ? parsed.groups : [],
+      modes: Array.isArray(parsed?.modes) ? parsed.modes.filter(isValidTrackMode) : [],
+    };
+  } catch {
+    return { groups: [], modes: [] };
+  }
+}
+
+/** Guards against a hand-edited or corrupted config entry that has an id but
+ * no tracks array — applyMode calls `.map` on this unconditionally. */
+function isValidTrackMode(mode: unknown): mode is TrackMode {
+  return (
+    typeof mode === "object" &&
+    mode !== null &&
+    typeof (mode as TrackMode).id === "string" &&
+    Array.isArray((mode as TrackMode).tracks)
+  );
+}
+
+function saveConfiguration(
+  storagePath: string | undefined,
+  configuration: StoredConfiguration,
+) {
   if (!storagePath) return;
   fs.mkdirSync(path.dirname(storagePath), { recursive: true });
-  fs.writeFileSync(storagePath, JSON.stringify(groups, null, 2));
+  fs.writeFileSync(storagePath, JSON.stringify(configuration, null, 2));
 }

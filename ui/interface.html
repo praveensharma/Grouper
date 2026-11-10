@@ -69,6 +69,43 @@
         color: var(--text-dim);
       }
 
+      /* ---- Mode snapshots ---- */
+      .mode-panel {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-bottom: 12px;
+        flex-shrink: 0;
+      }
+      .mode-card {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 9px 10px;
+        background: var(--panel);
+        border: 1px solid var(--border-soft);
+        border-radius: var(--radius);
+      }
+      .mode-copy {
+        flex: 1;
+        min-width: 0;
+      }
+      .mode-name {
+        font-weight: 600;
+        margin-bottom: 2px;
+      }
+      .mode-status {
+        color: var(--text-faint);
+        font-size: 10.5px;
+      }
+      .mode-card.captured .mode-status {
+        color: #7fd88f;
+      }
+      .mode-card button {
+        flex-shrink: 0;
+        padding: 5px 9px;
+      }
+
       /* ---- Toolbar ---- */
       .toolbar {
         display: flex;
@@ -410,7 +447,7 @@
   </head>
   <body>
     <div class="head">
-      <h1>Track Groups</h1>
+      <h1>Groups and Modes</h1>
     </div>
     <p class="subtitle">
       Click a cell to add a track to a group. Drag across cells to paint several at
@@ -418,6 +455,8 @@
       menus once you save. The <span class="badge-legend"><b>R</b> <b>S</b> <b>M</b></span>
       badges next to each track show its current state as of opening this dialog.
     </p>
+
+    <div class="mode-panel" id="mode-panel"></div>
 
     <div class="toolbar">
       <input
@@ -442,8 +481,22 @@
     </div>
 
     <script>
-      const data = window.__INITIAL_DATA__ || { tracks: [], groups: [] };
+      const data = window.__INITIAL_DATA__ || { tracks: [], groups: [], modes: [] };
       const allTracks = data.tracks;
+
+      const MODE_DEFINITIONS = [
+        { id: "record", name: "Record Mode" },
+        { id: "playback", name: "Playback Mode" },
+      ];
+      const KNOWN_MODE_IDS = new Set(MODE_DEFINITIONS.map((definition) => definition.id));
+      const savedModes = new Map((data.modes || []).map((mode) => [mode.id, mode]));
+      const modes = MODE_DEFINITIONS.map((definition) => ({
+        ...definition,
+        tracks: (savedModes.get(definition.id)?.tracks || []).map((state) => ({ ...state })),
+      }));
+      // Modes this build doesn't know how to edit (e.g. saved by a newer
+      // version) are round-tripped unchanged instead of being dropped.
+      const unknownModes = (data.modes || []).filter((mode) => !KNOWN_MODE_IDS.has(mode.id));
 
       // Auto-assigned group color palette — cycles if there are more groups
       // than colors. Chosen to read clearly against the dark background and
@@ -493,6 +546,50 @@
       function setCell(group, trackIndex, value) {
         if (value) group.selected.add(trackIndex);
         else group.selected.delete(trackIndex);
+      }
+
+      function captureCurrentState(mode) {
+        mode.tracks = allTracks.map((track) => ({
+          index: track.index,
+          name: track.name,
+          arm: !!track.arm,
+          mute: !!track.mute,
+        }));
+        renderModes();
+      }
+
+      function renderModes() {
+        const panel = document.getElementById("mode-panel");
+        panel.innerHTML = "";
+
+        for (const mode of modes) {
+          const card = document.createElement("div");
+          card.className = "mode-card" + (mode.tracks.length > 0 ? " captured" : "");
+
+          const copy = document.createElement("div");
+          copy.className = "mode-copy";
+          const name = document.createElement("div");
+          name.className = "mode-name";
+          name.textContent = mode.name;
+          const status = document.createElement("div");
+          status.className = "mode-status";
+          status.textContent =
+            mode.tracks.length > 0
+              ? `${mode.tracks.length} tracks captured`
+              : "Not captured";
+          copy.appendChild(name);
+          copy.appendChild(status);
+
+          const capture = document.createElement("button");
+          capture.textContent = mode.tracks.length > 0 ? "Recapture" : "Capture Current";
+          capture.title =
+            "Save the Arm and Mute state shown by the R/M badges from when this dialog opened.";
+          capture.addEventListener("click", () => captureCurrentState(mode));
+
+          card.appendChild(copy);
+          card.appendChild(capture);
+          panel.appendChild(card);
+        }
       }
 
       const STATE_KEYS = [
@@ -730,16 +827,26 @@
       });
 
       document.getElementById("save-btn").addEventListener("click", () => {
-        const payload = groups
+        const savedGroups = groups
           .filter((g) => g.name.trim().length > 0)
           .map((g) => ({
             id: g.id,
             name: g.name.trim(),
             tracks: allTracks.filter((t) => g.selected.has(t.index)),
           }));
+        const payload = {
+          groups: savedGroups,
+          modes: [
+            ...modes
+              .filter((mode) => mode.tracks.length > 0)
+              .map((mode) => ({ id: mode.id, tracks: mode.tracks })),
+            ...unknownModes,
+          ],
+        };
         closeWithResult(JSON.stringify(payload));
       });
 
+      renderModes();
       render();
     </script>
   </body>
